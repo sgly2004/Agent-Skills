@@ -1,0 +1,554 @@
+---
+name: MCP 集成
+description: 当用户请求"添加MCP服务器"、"集成MCP"、"在插件中配置MCP"、"使用.mcp.json"、"设置Model Context Protocol"、"连接外部服务"，或讨论MCP服务器类型（SSE、stdio、HTTP、WebSocket）时使用此技能。提供将Model Context Protocol服务器集成到Claude Code插件以实现外部工具和服务集成的全面指导。
+version: 0.1.0
+---
+
+# Claude Code 插件 MCP 集成指南
+
+## 概述
+
+Model Context Protocol（MCP）使 Claude Code 插件能够通过提供结构化的工具访问来与外部服务和 API 集成。使用 MCP 集成将外部服务能力作为工具暴露在 Claude Code 中。
+
+**核心能力：**
+- 连接到外部服务（数据库、API、文件系统）
+- 从单个服务提供 10+ 个相关工具
+- 处理 OAuth 和复杂的认证流程
+- 将 MCP 服务器与插件捆绑以实现自动设置
+
+## MCP 服务器配置方法
+
+插件可以通过两种方式捆绑 MCP 服务器：
+
+### 方法 1：专用的 .mcp.json（推荐）
+
+在插件根目录创建 `.mcp.json`：
+
+```json
+{
+  "database-tools": {
+    "command": "${CLAUDE_PLUGIN_ROOT}/servers/db-server",
+    "args": ["--config", "${CLAUDE_PLUGIN_ROOT}/config.json"],
+    "env": {
+      "DB_URL": "${DB_URL}"
+    }
+  }
+}
+```
+
+**优势：**
+- 职责清晰分离
+- 更易于维护
+- 适合多个服务器
+
+### 方法 2：内联在 plugin.json 中
+
+在 plugin.json 中添加 `mcpServers` 字段：
+
+```json
+{
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "mcpServers": {
+    "plugin-api": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/servers/api-server",
+      "args": ["--port", "8080"]
+    }
+  }
+}
+```
+
+**优势：**
+- 单一配置文件
+- 适合简单的单服务器插件
+
+## MCP 服务器类型
+
+### stdio（本地进程）
+
+将本地 MCP 服务器作为子进程执行。适用于本地工具和自定义服务器。
+
+**配置：**
+```json
+{
+  "filesystem": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/allowed/path"],
+    "env": {
+      "LOG_LEVEL": "debug"
+    }
+  }
+}
+```
+
+**使用场景：**
+- 文件系统访问
+- 本地数据库连接
+- 自定义 MCP 服务器
+- NPM 打包的 MCP 服务器
+
+**进程管理：**
+- Claude Code 派生并管理进程
+- 通过 stdin/stdout 通信
+- Claude Code 退出时终止
+
+### SSE（Server-Sent Events）
+
+连接到托管的 MCP 服务器，支持 OAuth。适用于云服务。
+
+**配置：**
+```json
+{
+  "asana": {
+    "type": "sse",
+    "url": "https://mcp.asana.com/sse"
+  }
+}
+```
+
+**使用场景：**
+- 官方托管 MCP 服务器（Asana、GitHub 等）
+- 具有 MCP 端点的云服务
+- 基于 OAuth 的认证
+- 无需本地安装
+
+**认证：**
+- OAuth 流程自动处理
+- 首次使用时提示用户
+- 令牌由 Claude Code 管理
+
+### HTTP（REST API）
+
+连接到 RESTful MCP 服务器，使用令牌认证。
+
+**配置：**
+```json
+{
+  "api-service": {
+    "type": "http",
+    "url": "https://api.example.com/mcp",
+    "headers": {
+      "Authorization": "Bearer ${API_TOKEN}",
+      "X-Custom-Header": "value"
+    }
+  }
+}
+```
+
+**使用场景：**
+- 基于 REST API 的 MCP 服务器
+- 基于令牌的身份验证
+- 自定义 API 后端
+- 无状态交互
+
+### WebSocket（实时）
+
+连接到 WebSocket MCP 服务器，实现实时双向通信。
+
+**配置：**
+```json
+{
+  "realtime-service": {
+    "type": "ws",
+    "url": "wss://mcp.example.com/ws",
+    "headers": {
+      "Authorization": "Bearer ${TOKEN}"
+    }
+  }
+}
+```
+
+**使用场景：**
+- 实时数据流
+- 持久连接
+- 服务器推送通知
+- 低延迟需求
+
+## 环境变量扩展
+
+所有 MCP 配置都支持环境变量替换：
+
+**${CLAUDE_PLUGIN_ROOT}** - 插件目录（始终使用以保持可移植性）：
+```json
+{
+  "command": "${CLAUDE_PLUGIN_ROOT}/servers/my-server"
+}
+```
+
+**用户环境变量** - 来自用户的 shell：
+```json
+{
+  "env": {
+    "API_KEY": "${MY_API_KEY}",
+    "DATABASE_URL": "${DB_URL}"
+  }
+}
+```
+
+**最佳实践：** 在插件 README 中记录所有需要的环境变量。
+
+## MCP 工具命名
+
+当 MCP 服务器提供工具时，它们会自动添加前缀：
+
+**格式：** `mcp__plugin_<插件名>_<服务器名>__<工具名>`
+
+**示例：**
+- 插件：`asana`
+- 服务器：`asana`
+- 工具：`create_task`
+- **完整名称：** `mcp__plugin_asana_asana__asana_create_task`
+
+### 在命令中使用 MCP 工具
+
+在命令 frontmatter 中预先允许特定的 MCP 工具：
+
+```markdown
+---
+allowed-tools: [
+  "mcp__plugin_asana_asana__asana_create_task",
+  "mcp__plugin_asana_asana__asana_search_tasks"
+]
+---
+```
+
+**通配符（谨慎使用）：**
+```markdown
+---
+allowed-tools: ["mcp__plugin_asana_asana__*"]
+---
+```
+
+**最佳实践：** 出于安全考虑，预先允许特定工具而非通配符。
+
+## 生命周期管理
+
+**自动启动：**
+- 插件启用时 MCP 服务器启动
+- 首次使用工具前建立连接
+- 配置更改需要重启
+
+**生命周期：**
+1. 插件加载
+2. 解析 MCP 配置
+3. 启动服务器进程（stdio）或建立连接（SSE/HTTP/WS）
+4. 发现并注册工具
+5. 工具可用作 `mcp__plugin_...__...`
+
+**查看服务器：**
+使用 `/mcp` 命令查看所有服务器，包括插件提供的。
+
+## 认证模式
+
+### OAuth（SSE/HTTP）
+
+OAuth 由 Claude Code 自动处理：
+
+```json
+{
+  "type": "sse",
+  "url": "https://mcp.example.com/sse"
+}
+```
+
+用户首次使用时在浏览器中认证。无需额外配置。
+
+### 基于令牌（Headers）
+
+静态或环境变量令牌：
+
+```json
+{
+  "type": "http",
+  "url": "https://api.example.com",
+  "headers": {
+    "Authorization": "Bearer ${API_TOKEN}"
+  }
+}
+```
+
+在 README 中记录所需的环境变量。
+
+### 环境变量（stdio）
+
+将配置传递给 MCP 服务器：
+
+```json
+{
+  "command": "python",
+  "args": ["-m", "my_mcp_server"],
+  "env": {
+    "DATABASE_URL": "${DB_URL}",
+    "API_KEY": "${API_KEY}",
+    "LOG_LEVEL": "info"
+  }
+}
+```
+
+## 集成模式
+
+### 模式 1：简单工具包装器
+
+命令通过用户交互使用 MCP 工具：
+
+```markdown
+# Command: create-item.md
+---
+allowed-tools: ["mcp__plugin_name_server__create_item"]
+---
+
+步骤：
+1. 从用户收集项目详情
+2. 使用 mcp__plugin_name_server__create_item
+3. 确认创建
+```
+
+**适用于：** 在 MCP 调用之前添加验证或预处理。
+
+### 模式 2：自主 Agent
+
+Agent 自主使用 MCP 工具：
+
+```markdown
+# Agent: data-analyzer.md
+
+分析流程：
+1. 通过 mcp__plugin_db_server__query 查询数据
+2. 处理和分析结果
+3. 生成洞察报告
+```
+
+**适用于：** 无需用户交互的多步骤 MCP 工作流。
+
+### 模式 3：多服务器插件
+
+集成多个 MCP 服务器：
+
+```json
+{
+  "github": {
+    "type": "sse",
+    "url": "https://mcp.github.com/sse"
+  },
+  "jira": {
+    "type": "sse",
+    "url": "https://mcp.jira.com/sse"
+  }
+}
+```
+
+**适用于：** 跨多个服务的工作流。
+
+## 安全最佳实践
+
+### 使用 HTTPS/WSS
+
+始终使用安全连接：
+
+```json
+✅ "url": "https://mcp.example.com/sse"
+❌ "url": "http://mcp.example.com/sse"
+```
+
+### 令牌管理
+
+**应该做：**
+- ✅ 使用环境变量存储令牌
+- ✅ 在 README 中记录所需的环境变量
+- ✅ 让 OAuth 流程处理认证
+
+**不应该做：**
+- ❌ 在配置中硬编码令牌
+- ❌ 将令牌提交到 git
+- ❌ 在文档中共享令牌
+
+### 权限范围
+
+预先只允许必要的 MCP 工具：
+
+```markdown
+✅ allowed-tools: [
+  "mcp__plugin_api_server__read_data",
+  "mcp__plugin_api_server__create_item"
+]
+
+❌ allowed-tools: ["mcp__plugin_api_server__*"]
+```
+
+## 错误处理
+
+### 连接失败
+
+处理 MCP 服务器不可用的情况：
+- 在命令中提供后备行为
+- 告知用户连接问题
+- 检查服务器 URL 和配置
+
+### 工具调用错误
+
+处理失败的 MCP 操作：
+- 调用 MCP 工具前验证输入
+- 提供清晰的错误消息
+- 检查速率限制和配额
+
+### 配置错误
+
+验证 MCP 配置：
+- 开发时测试服务器连接
+- 验证 JSON 语法
+- 检查所需的环境变量
+
+## 性能考虑
+
+### 懒加载
+
+MCP 服务器按需连接：
+- 不是所有服务器都在启动时连接
+- 首次使用工具时触发连接
+- 连接池自动管理
+
+### 批处理
+
+尽可能批处理相似请求：
+
+```
+# 好：带过滤器的单一查询
+tasks = search_tasks(project="X", assignee="me", limit=50)
+
+# 避免：许多单独查询
+for id in task_ids:
+    task = get_task(id)
+```
+
+## 测试 MCP 集成
+
+### 本地测试
+
+1. 在 `.mcp.json` 中配置 MCP 服务器
+2. 本地安装插件（`.claude-plugin/`）
+3. 运行 `/mcp` 验证服务器出现
+4. 在命令中测试工具调用
+5. 检查 `claude --debug` 日志中的连接问题
+
+### 验证清单
+
+- [ ] MCP 配置是有效的 JSON
+- [ ] 服务器 URL 正确且可访问
+- [ ] 已记录所需的环境变量
+- [ ] 工具出现在 `/mcp` 输出中
+- [ ] 认证工作（OAuth 或令牌）
+- [ ] 命令中的工具调用成功
+- [ ] 错误情况处理得当
+
+## 调试
+
+### 启用调试日志
+
+```bash
+claude --debug
+```
+
+查看：
+- MCP 服务器连接尝试
+- 工具发现日志
+- 认证流程
+- 工具调用错误
+
+### 常见问题
+
+**服务器未连接：**
+- 检查 URL 是否正确
+- 验证服务器正在运行（stdio）
+- 检查网络连接
+- 审查认证配置
+
+**工具不可用：**
+- 验证服务器连接成功
+- 检查工具名称是否完全匹配
+- 运行 `/mcp` 查看可用工具
+- 配置更改后重启 Claude Code
+
+**认证失败：**
+- 清除缓存的认证令牌
+- 重新认证
+- 检查令牌范围和权限
+- 验证环境变量已设置
+
+## 快速参考
+
+### MCP 服务器类型
+
+| 类型 | 传输 | 适用于 | 认证 |
+|------|------|--------|------|
+| stdio | 进程 | 本地工具、自定义服务器 | 环境变量 |
+| SSE | HTTP | 托管服务、云 API | OAuth |
+| HTTP | REST | API 后端、令牌认证 | 令牌 |
+| ws | WebSocket | 实时、流式传输 | 令牌 |
+
+### 配置清单
+
+- [ ] 指定服务器类型（stdio/SSE/HTTP/ws）
+- [ ] 完成类型特定字段（command 或 url）
+- [ ] 配置认证
+- [ ] 记录环境变量
+- [ ] 使用 HTTPS/WSS（而非 HTTP/WS）
+- [ ] 路径使用 ${CLAUDE_PLUGIN_ROOT}
+
+### 最佳实践
+
+**应该做：**
+- ✅ 路径使用 ${CLAUDE_PLUGIN_ROOT} 保持可移植性
+- ✅ 记录所需的环境变量
+- ✅ 使用安全连接（HTTPS/WSS）
+- ✅ 在命令中预先允许特定的 MCP 工具
+- ✅ 发布前测试 MCP 集成
+- ✅ 优雅处理连接和工具错误
+
+**不应该做：**
+- ❌ 硬编码绝对路径
+- ❌ 将凭据提交到 git
+- ❌ 使用 HTTP 而非 HTTPS
+- ❌ 使用通配符预先允许所有工具
+- ❌ 跳过错误处理
+- ❌ 忘记记录设置步骤
+
+## 额外资源
+
+### 参考文件
+
+详细信息请查阅：
+
+- **`references/server-types.md`** - 深入了解每种服务器类型
+- **`references/authentication.md`** - 认证模式和 OAuth
+- **`references/tool-usage.md`** - 在命令和 agents 中使用 MCP 工具
+
+### 示例配置
+
+`examples/` 中的工作示例：
+
+- **`stdio-server.json`** - 本地 stdio MCP 服务器
+- **`sse-server.json`** - 带 OAuth 的托管 SSE 服务器
+- **`http-server.json`** - 带令牌认证的 REST API
+
+### 外部资源
+
+- **官方 MCP 文档**: https://modelcontextprotocol.io/
+- **Claude Code MCP 文档**: https://docs.claude.com/en/docs/claude-code/mcp
+- **MCP SDK**: @modelcontextprotocol/sdk
+- **测试**: 使用 `claude --debug` 和 `/mcp` 命令
+
+## 实现工作流
+
+将 MCP 集成添加到插件：
+
+1. 选择 MCP 服务器类型（stdio、SSE、HTTP、ws）
+2. 在插件根目录创建 `.mcp.json` 并配置
+3. 所有文件引用使用 ${CLAUDE_PLUGIN_ROOT}
+4. 在 README 中记录所需的环境变量
+5. 使用 `/mcp` 命令本地测试
+6. 在相关命令中预先允许 MCP 工具
+7. 处理认证（OAuth 或令牌）
+8. 测试错误情况（连接失败、认证错误）
+9. 在插件 README 中记录 MCP 集成
+
+对于自定义/本地服务器优先使用 stdio，对于带 OAuth 的托管服务使用 SSE。
